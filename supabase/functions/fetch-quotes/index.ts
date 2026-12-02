@@ -12,9 +12,78 @@
  * See: https://github.com/supabase/supabase/issues/42810
  */
 
-Deno.serve(async (req) => {
-  const USER_AGENT = 'Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/120.0.0.0 Safari/537.36';
+const USER_AGENT = 'Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/120.0.0.0 Safari/537.36';
+const CHART_URL = 'https://query2.finance.yahoo.com/v8/finance/chart';
 
+/**
+ * Classify a bar timestamp as 'pre', 'regular' or 'post'.
+ * A bar older than the current pre-market belongs to the after-hours session
+ * of the previous trading day.
+ */
+function classifySession(timestamp, periods) {
+  if (timestamp >= periods.regular.start && timestamp < periods.regular.end) {
+    return 'regular';
+  }
+  if (timestamp >= periods.pre.start && timestamp < periods.regular.start) {
+    return 'pre';
+  }
+  return 'post';
+}
+
+/**
+ * Return { price, time, session } for the newest bar that has a close,
+ * or null if the chart result does not contain one.
+ */
+function latestBar(result) {
+  const periods = result?.meta?.currentTradingPeriod;
+  const timestamps = result?.timestamp || [];
+  const closes = result?.indicators?.quote?.[0]?.close || [];
+  if (!periods) return null;
+
+  for (let i = closes.length - 1; i >= 0; i--) {
+    if (closes[i] != null && timestamps[i] != null) {
+      return {
+        price: closes[i],
+        time: timestamps[i],
+        session: classifySession(timestamps[i], periods)
+      };
+    }
+  }
+  return null;
+}
+
+function isRegularSessionOpen(periods) {
+  const now = Math.floor(Date.now() / 1000);
+  return now >= periods.regular.start && now < periods.regular.end;
+}
+
+/**
+ * Fetch the newest pre-market or after-hours trade for a symbol.
+ * Yahoo's chart meta does not contain a pre-market or post-market price, so
+ * read the newest 1-minute bar of a chart that includes extended hours.
+ */
+async function fetchExtendedHoursBar(symbol) {
+  try {
+    const response = await fetch(
+      `${CHART_URL}/${symbol}?range=1d&interval=1m&includePrePost=true`,
+      { headers: { 'User-Agent': USER_AGENT } }
+    );
+    if (!response.ok) return null;
+
+    const data = await response.json();
+    const result = data.chart?.result?.[0];
+    const bar = latestBar(result);
+    if (!bar || bar.session === 'regular') return null;
+
+    // A bar that is older than the last regular trade is stale.
+    return bar.time > (result.meta?.regularMarketTime ?? 0) ? bar : null;
+  } catch (error) {
+    console.error(`Error fetching extended hours bar for ${symbol}:`, error);
+    return null;
+  }
+}
+
+Deno.serve(async (req) => {
   if (req.method === 'OPTIONS') {
     return new Response(null, {
       headers: {
@@ -152,7 +221,7 @@ Deno.serve(async (req) => {
         }
 
         if (fetchPrices) {
-          let yahooUrl = `https://query2.finance.yahoo.com/v8/finance/chart/${symbol}`;
+          let yahooUrl = `${CHART_URL}/${symbol}`;
 
           // Parse dates as UTC and convert to Unix timestamps
           const period1 = Math.floor(Date.parse(startDate + 'T00:00:00Z') / 1000);
@@ -183,40 +252,30 @@ Deno.serve(async (req) => {
           const timestamps = result.timestamp || [];
           const closes = result.indicators?.quote?.[0]?.close || [];
 
-          // Start with Yahoo's meta values (including extended hours for all intervals)
           let regularMarketPrice = result.meta?.regularMarketPrice;
           let regularMarketTime = result.meta?.regularMarketTime;
-          let preMarketPrice = result.meta?.preMarketPrice ?? null;
-          let preMarketTime = result.meta?.preMarketTime ?? null;
-          let postMarketPrice = result.meta?.postMarketPrice ?? null;
-          let postMarketTime = result.meta?.postMarketTime ?? null;
+          let preMarketPrice = null;
+          let preMarketTime = null;
+          let postMarketPrice = null;
+          let postMarketTime = null;
 
-          // If we have extended hours data, extract the last price and categorize it
-          if (isIntraday && timestamps.length > 0 && closes.length > 0) {
-            const lastIndex = closes.length - 1;
-            const lastTimestamp = timestamps[lastIndex];
-            const lastClose = closes[lastIndex];
+          const periods = result.meta?.currentTradingPeriod;
+          let bar = null;
+          if (isIntraday) {
+            bar = latestBar(result);
+          } else if (periods && !isRegularSessionOpen(periods)) {
+            bar = await fetchExtendedHoursBar(symbol);
+          }
 
-            if (lastTimestamp != null && lastClose != null) {
-              const periods = result.meta?.currentTradingPeriod;
-
-              if (periods) {
-                // Check which trading session the last timestamp falls in
-                if (lastTimestamp >= periods.post.start && lastTimestamp < periods.post.end) {
-                  // After-hours (4:00 PM - 8:00 PM ET)
-                  postMarketPrice = lastClose;
-                  postMarketTime = lastTimestamp;
-                } else if (lastTimestamp >= periods.pre.start && lastTimestamp < periods.pre.end) {
-                  // Pre-market (4:00 AM - 9:30 AM ET)
-                  preMarketPrice = lastClose;
-                  preMarketTime = lastTimestamp;
-                } else if (lastTimestamp >= periods.regular.start && lastTimestamp < periods.regular.end) {
-                  // Regular market hours (9:30 AM - 4:00 PM ET)
-                  regularMarketPrice = lastClose;
-                  regularMarketTime = lastTimestamp;
-                }
-              }
-            }
+          if (bar?.session === 'post') {
+            postMarketPrice = bar.price;
+            postMarketTime = bar.time;
+          } else if (bar?.session === 'pre') {
+            preMarketPrice = bar.price;
+            preMarketTime = bar.time;
+          } else if (bar) {
+            regularMarketPrice = bar.price;
+            regularMarketTime = bar.time;
           }
 
           return {
@@ -244,7 +303,7 @@ Deno.serve(async (req) => {
           };
         }
 
-        const yahooUrl = `https://query2.finance.yahoo.com/v8/finance/chart/${symbol}`;
+        const yahooUrl = `${CHART_URL}/${symbol}`;
 
         const response = await fetch(yahooUrl, {
           headers: { 'User-Agent': USER_AGENT }

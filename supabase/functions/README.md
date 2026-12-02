@@ -30,10 +30,11 @@ Fetches stock quotes, historical prices, and options data from Yahoo Finance.
   - Optional: `expirationDate` (YYYY-MM-DD) - Filter to specific expiration date only
 
 **Extended Hours Data:**
-When `interval` is intraday (`1m`, `5m`, `15m`, `30m`, `60m`), the response includes:
-- `includePrePost: true` parameter automatically added
+With `fetchPrices: true`, `meta` contains the newest extended hours trade:
 - `preMarketPrice` / `preMarketTime` (4:00 AM - 9:30 AM ET)
-- `postMarketPrice` / `postMarketTime` (4:00 PM - 8:00 PM ET)
+- `postMarketPrice` / `postMarketTime` (4:00 PM - 8:00 PM ET, also returned overnight and on weekends)
+- Both are `null` during the regular session
+- Yahoo's chart meta does not contain these prices, so the function reads them from 1-minute bars with `includePrePost=true`. A daily-interval request makes one extra Yahoo request per symbol outside the regular session.
 - Use `getCurrentPrice()` helper (from `src/lib/priceUtils.js`) to prioritize extended hours over regular market
 
 **Response:**

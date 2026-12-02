@@ -2,6 +2,18 @@
 
 All notable changes to Rotation Tracker will be documented in this file.
 
+## [1.1.2] - 2026-12-02
+
+### Fixed
+- **Prices now update in pre-market and after-hours** on the Dashboard, the Scanner and the detail charts
+  - Cause: Yahoo's chart meta does not contain `preMarketPrice` or `postMarketPrice`, so the v1.1.1 change had no extended hours price to forward for daily-interval fetches, and the app showed the last regular close until the next open
+  - Edge function `fetchPrices` path: outside the regular session, a daily-interval fetch now also reads the newest 1-minute bar (with `includePrePost=true`) and returns it as `preMarketPrice` or `postMarketPrice`
+  - Overnight and on weekends the app shows the last after-hours trade
+  - Intraday fetches now use the newest bar that has a close, instead of skipping the update if the last bar is empty
+  - No frontend changes; the edge function must be redeployed (`supabase functions deploy fetch-quotes`)
+
+---
+
 ## [1.1.1] - 2026-04-30
 
 ### Fixed
